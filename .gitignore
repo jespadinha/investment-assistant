@@ -1,0 +1,52 @@
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# Pytest cache
+.pytest_cache/
+
+# IDEs and editors
+.vscode/
+.idea/
+*.swp
+
+# macOS
+.DS_Store
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data and database artifacts
+data/
+#src/databases/weaviate_data/
+
+# SQLite
+#*.db
+#*.sqlite
+#*.sqlite3
+
+# Logs and caches
+.cache/
+logs/
+*.log
+
+# Environment / secrets
+.env
+env.local
+*.pem
+*.key
+
+# Python virtual env runner files
+pip-wheel-metadata/
