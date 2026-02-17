@@ -6,6 +6,7 @@ Receives natural language queries from orchestrator.
 
 import sqlite3
 import re
+import logging
 from pathlib import Path
 import pandas as pd
 from typing import Any
@@ -14,6 +15,8 @@ from google import genai
 from google.genai import types
 from src.datamodels.datamodels import DatabaseSource, QueryResponse
 
+# Create a logger for this module
+logger = logging.getLogger(__name__)
 
 class SQLSearchHandler:
     """
@@ -37,7 +40,9 @@ class SQLSearchHandler:
             model: Model to use for Text-to-SQL conversion
             schema_info: Optional schema description (auto-extracted if None)
         """
+
         self.db_file = db_file
+        # Initialize Gemini client for Text-to-SQL
         self.client = genai.Client(
             vertexai=True,
             api_key=gemini_api_key
@@ -47,19 +52,19 @@ class SQLSearchHandler:
         script_dir = Path(__file__).parent
         db_path = script_dir.parent / "databases" / db_file
         prompt_path = script_dir.parent / "prompts"
-        
+        # Load and render prompt template
         env = Environment(loader = FileSystemLoader(prompt_path))
         template = env.get_template(prompt_template_file)
         self.prompt_template = template.render()
+        logger.info(f"[SQL Handler] Prompt template loaded from {prompt_template_file}")
 
         # Connect to database
         self.conn = sqlite3.connect(db_path)
+        logger.info(f"[SQL Handler] Connected to database at {db_file}")
         
         # Get or set schema info
         self.schema_info = self._extract_schema()
-        
-        print(f"[SQL Handler] Connected to database: {db_file}")
-        print(f"[SQL Handler] Schema loaded")
+        logger.info(f"[SQL Handler] Schema loaded")
     
     def _extract_schema(self) -> str:
         """
@@ -106,24 +111,27 @@ class SQLSearchHandler:
         Returns:
             SQL query string
         """
-        print(f"[SQL Agent] Converting to SQL: '{natural_language_query}'")
+        logger.info(f"[SQL Agent] Converting to SQL: '{natural_language_query}'")
         config = types.GenerateContentConfig(
             system_instruction=self.prompt_template,
             response_mime_type="application/json",
             response_schema=QueryResponse
         )
-        # Call LLM
-        response = self.client.models.generate_content(
-            model=self.model,
-            contents=[natural_language_query],
-            config=config
-        )
+        try:
+            # Call LLM
+            response = self.client.models.generate_content(
+                model=self.model,
+                contents=[natural_language_query],
+                config=config
+            )
+            
+            query = QueryResponse.model_validate_json(response.text)
+            logger.info(f"[SQL Agent] Generated SQL: {query.query}")
+            return query.query
         
-        query = QueryResponse.model_validate_json(response.text)
-        
-        print(f"[SQL Agent] Generated SQL: {query.query}")
-        
-        return query.query
+        except Exception as e:
+            logger.error(f"[SQL Agent] Error generating SQL: {e}")
+            raise RuntimeError(f"Error generating SQL query: {str(e)}")             
     
     def execute_sql(self, sql_query: str) -> str:
         """
@@ -141,13 +149,13 @@ class SQLSearchHandler:
             df = pd.read_sql_query(sql_query, self.conn)
             results = df.to_markdown(index=False)
             
-            print(f"[SQL Handler] Query returned {len(df)} rows")
+            logger.info(f"[SQL Handler] Query returned {len(df)} rows")
             
-            return results
+            return {"results": results, "id": "db_1"}  # Include ID for citation purposes
             
         except Exception as e:
-            print(f"[SQL Handler] Error executing query: {e}")
-            return "Error executing query"
+            logger.error(f"[SQL Handler] Error executing query: {e}")
+            raise RuntimeError(f"Error executing SQL query: {str(e)}")
     
     def search(self, natural_language_query: str) -> dict[str, Any]:
         """
@@ -211,12 +219,8 @@ class SQLSearchHandler:
     def close(self):
         """Close database connection."""
         self.conn.close()
-        print("[SQL Handler] Connection closed")
+        logger.info("[SQL Handler] Connection closed")
 
-
-# ============================================
-# EXAMPLE USAGE
-# ============================================
 
 if __name__ == "__main__":
     import os

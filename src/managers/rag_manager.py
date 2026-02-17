@@ -11,6 +11,8 @@ from typing import Dict, Any, List
 from src.datamodels.datamodels import DocumentSource
 import logging
 
+# Create a logger for this module
+logger = logging.getLogger(__name__)
 
 class RAGSearchHandler:
     """
@@ -40,19 +42,20 @@ class RAGSearchHandler:
         script_dir = Path(__file__).parent
         rag_path = script_dir.parent / "databases" / weaviate_folder
 
+        # Connect to embedded Weaviate instance
         self.client = weaviate.connect_to_embedded(
             headers = {"X-OpenAI-Api-Key": openai_api_key},
             persistence_data_path = rag_path,
             environment_variables={
-                "LOG_LEVEL": "error"  # This is the line that kills the JSON logs
+                "LOG_LEVEL": "error"
             }
         )
         
         # Get collection
         self.collection = self.client.collections.get(collection_name)
         
-        print(f"[RAG Handler] Connected to Weaviate at {weaviate_folder}")
-        print(f"[RAG Handler] Using collection: {collection_name}")
+        logger.info(f"[RAG Handler] Connected to Weaviate at {weaviate_folder}")
+        logger.info(f"[RAG Handler] Using collection: {collection_name}")
     
     def search(
         self, 
@@ -75,16 +78,20 @@ class RAGSearchHandler:
         """
         limit = limit or self.default_limit
         
-        print(f"[RAG Handler] Searching for: '{query}'")
+        logger.info(f"[RAG Handler] Searching for: '{query}'")
         
-        # Perform hybrid search
-        response = self.collection.query.near_text(
-            query=query,
-            limit=limit,
-            return_metadata=MetadataQuery(distance=True),
-            return_properties=["text", "title", "filename", "page_numbers"],
-        )
-        
+        try:
+            # Perform hybrid search
+            response = self.collection.query.near_text(
+                query=query,
+                limit=limit,
+                return_metadata=MetadataQuery(distance=True),
+                return_properties=["text", "title", "filename", "page_numbers"],
+            )
+        except Exception as e:
+            logger.error(f"[RAG Handler] Error during search: {e}")
+            raise RuntimeError(f"Error during RAG search: {str(e)}")   
+
         # Process results
         results = []
         sources = []
@@ -107,8 +114,8 @@ class RAGSearchHandler:
                 )
             )
         
-        print(f"[RAG Handler] Found {len(results)} results")
-        
+        logger.info(f"[RAG Handler] Search completed with {len(response.objects)} results")
+
         return {
             "results": results,
             "sources": sources
@@ -118,12 +125,8 @@ class RAGSearchHandler:
     def close(self):
         """Close Weaviate connection."""
         self.client.close()
-        print("[RAG Handler] Connection closed")
+        logger.info("[RAG Handler] Connection closed")
 
-
-# ============================================
-# EXAMPLE USAGE
-# ============================================
 
 if __name__ == "__main__":
     # Initialize handler

@@ -10,13 +10,16 @@ from google import genai
 from pathlib import Path
 from google.genai import types
 import json
-
 from src.datamodels.datamodels import (
     OrchestratorAction, 
     ActionType,
     FinalResponse,
     SynthesisResponse
 )
+import logging
+
+# Create a logger for this module
+logger = logging.getLogger(__name__)
 
 class ResearchAssistantOrchestrator:
     """
@@ -44,10 +47,13 @@ class ResearchAssistantOrchestrator:
             model: Model to use for orchestration decisions
             max_iterations: Maximum tool calls before forcing finish
         """
+
+        # Initialize Gemini client for orchestration
         self.client = genai.Client(
             vertexai=True,
             api_key=gemini_api_key
         )
+        logger.info("[Orchestrator] Gemini client initialized")
         self.model = model
 
         script_dir = Path(__file__).parent
@@ -57,8 +63,9 @@ class ResearchAssistantOrchestrator:
         action_template = env.get_template(action_prompt_template_file)
         self.prompt_template = action_template.render()
         self.synthesize_response_template = env.get_template(synthesis_prompt_template_file)
-        
 
+        logger.info(f"[Orchestrator] Prompt templates loaded from {action_prompt_template_file} and {synthesis_prompt_template_file}")
+        
         self.max_iterations = max_iterations
         self.conversation_history: List[Dict[str, str]] = []
         
@@ -77,6 +84,7 @@ class ResearchAssistantOrchestrator:
         Returns:
             OrchestratorAction with the decision
         """
+        logger.info(f"[Orchestrator] Deciding action for query: '{user_query}' with context: '{context}'")
         if context:
             context_prompt = f"Previous context:\n{context}\n\n"
         
@@ -85,15 +93,21 @@ class ResearchAssistantOrchestrator:
             response_mime_type="application/json",
             response_schema=OrchestratorAction
         )
-        # Call LLM
-        response = self.client.models.generate_content(
-            model=self.model,
-            contents=[user_query],
-            config=config
-        )
-        
-        action = OrchestratorAction.model_validate_json(response.text)
-        
+
+        try:
+            # Call LLM
+            response = self.client.models.generate_content(
+                    model=self.model,
+                    contents=[user_query],
+                    config=config
+                )
+            action = OrchestratorAction.model_validate_json(response.text)
+            logger.info(f"[Orchestrator] Decided action: {action.action}, Reasoning: {action.reasoning}")
+
+        except Exception as e:
+            logger.error(f"[Orchestrator] Error during LLM action call: {e}")
+            raise RuntimeError(f"Error during LLM action call: {str(e)}")
+    
         # Store in history
         self.conversation_history.append({"role": "user", "content": user_query})
         self.conversation_history.append({
@@ -126,32 +140,35 @@ class ResearchAssistantOrchestrator:
         
         if action.action == ActionType.GENERAL_RESPONSE:
             result["data"] = action.response
+            logger.info(f"[Orchestrator] General response action executed.")
             return result
         
         elif action.action == ActionType.SEARCH_RAG:
             # Pass reformulated query to RAG handler
-            print(f"[RAG] Searching with query: {action.rag_query}")
+            logger(f"[RAG] Searching with query: {action.rag_query}")
             rag_results = self.rag_handler.search(action.rag_query)
             
             result["data"] = rag_results["results"]
             result["document_sources"] = rag_results["sources"]
+            logger.info(f"[Orchestrator] RAG search action executed.")
             return result
         
         elif action.action == ActionType.SEARCH_DB:
             # Pass natural language query to SQL agent
-            print(f"[SQL] Searching with query: {action.sql_query}")
+            logger.info(f"[SQL] Searching with query: {action.sql_query}")
             sql_results = self.sql_handler.search(action.sql_query)
             
             result["data"] = sql_results["results"]
             result["database_sources"] = sql_results["sources"]
+            logger.info(f"[Orchestrator] SQL search action executed.")
             return result
         
         elif action.action == ActionType.SEARCH_BOTH:
             # Pass both queries to respective handlers
-            print(f"[RAG] Searching with query: {action.rag_query}")
+            logger.info(f"[RAG] Searching with query: {action.rag_query}")
             rag_results = self.rag_handler.search(action.rag_query)
             
-            print(f"[SQL] Searching with query: {action.sql_query}")
+            logger.info(f"[SQL] Searching with query: {action.sql_query}")
             sql_results = self.sql_handler.search(action.sql_query)
             
             result["data"] = {
@@ -160,10 +177,12 @@ class ResearchAssistantOrchestrator:
             }
             result["document_sources"] = rag_results["sources"]
             result["database_sources"] = sql_results["sources"]
+            logger.info(f"[Orchestrator] Search both action executed.")
             return result
         
         elif action.action == ActionType.FINISH:
             result["data"] = action.response
+            logger.info(f"[Orchestrator] Finish action executed.")
             return result
         
         return result
@@ -186,7 +205,7 @@ class ResearchAssistantOrchestrator:
         Returns:
             FinalResponse with answer and all citations
         """
-        
+        logger.info(f"[Orchestrator] Synthesizing response for user query: '{user_query}' with action type: '{action_type}'")
         # If general response, return directly
         if action_type == ActionType.GENERAL_RESPONSE:
             return FinalResponse(
@@ -194,21 +213,25 @@ class ResearchAssistantOrchestrator:
                 document_sources=[],
                 database_sources=[]
             )
-        
+        print(f"\n\n\n\n{tool_results['data']}\n\n\n\n")
         config = types.GenerateContentConfig(
             system_instruction=self.synthesize_response_template.render(context=json.dumps(tool_results['data'], indent=2)),
             response_mime_type="application/json",
             response_schema=SynthesisResponse
         )
         
-          
-        response = self.client.models.generate_content(
-            model=self.model,
-            contents=[f"User Question: {user_query}"],
-            config=config
-        )
-        synthesis_response = SynthesisResponse.model_validate_json(response.text)
-
+        try:          
+            response = self.client.models.generate_content(
+                model=self.model,
+                contents=[f"User Question: {user_query}"],
+                config=config
+            )
+            synthesis_response = SynthesisResponse.model_validate_json(response.text)
+            logger.info(f"[Orchestrator] Synthesis complete. Answer: {synthesis_response.answer}")
+        except Exception as e:
+            logger.error(f"[Orchestrator] Error during synthesis: {e}")
+            raise RuntimeError(f"Error during synthesis: {str(e)}")
+        print(f"\n\n\n\n{synthesis_response.id_list}\n\n\n\n")
         document_sources = [source for source in tool_results.get("document_sources", []) if source.id in synthesis_response.id_list]
         database_sources = [source for source in tool_results.get("database_sources", []) if source.id in synthesis_response.id_list]
         
@@ -229,6 +252,7 @@ class ResearchAssistantOrchestrator:
         Returns:
             FinalResponse with answer and all metadata/citations
         """
+        logger.info(f"[Orchestrator] Processing user query: '{user_query}'")
         iteration = 0
         context = None
         
@@ -238,9 +262,9 @@ class ResearchAssistantOrchestrator:
             # Step 1: Decide action
             action = self.decide_action(user_query, context)
             
-            print(f"\n[Iteration {iteration}]")
-            print(f"Action: {action.action}")
-            print(f"Reasoning: {action.reasoning}")
+            logger.info(f"\n[Iteration {iteration}]")
+            logger.info(f"Action: {action.action}")
+            logger.info(f"Reasoning: {action.reasoning}")
 
             
             # Step 2: Handle finish action
@@ -279,10 +303,6 @@ class ResearchAssistantOrchestrator:
         """Clear conversation history."""
         self.conversation_history = []
 
-
-# ============================================
-# EXAMPLE USAGE
-# ============================================
 
 if __name__ == "__main__":
     import os
